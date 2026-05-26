@@ -4,7 +4,7 @@ WarpOss is a local fork of the open-source Warp client with an experimental pane
 
 The goal is simple: when a lead Codex or Claude session delegates work to subagents, those subagents should open in real Warp split panes instead of disappearing into background-only tasks. The lead session can spawn agents, send follow-up instructions, read their reports, and keep the work visible while it runs.
 
-Current version: `0.2.3`
+Current version: `0.2.4`
 
 ## What This Adds
 
@@ -83,9 +83,10 @@ Implemented methods:
 The MCP helper exposes higher-level workflow tools on top of the socket:
 
 - `spawn_agent_team`: start a lead-managed multi-agent workflow from a plain task.
-- `wait_for_agent_reports`: poll agent report files until checkpoint or final content is available.
+- `wait_for_agent_reports`: poll agent report files and queued lead messages until checkpoint, final content, or an agent escalation is available.
 - `send_agent_followups`: route lead answers to multiple agents and notify their panes.
-- `send_lead_message`: let a subagent send a question, permission request, or status update directly back into the lead pane.
+- `send_lead_message`: queue a subagent question, permission request, or status update for the lead without typing raw text into the lead chat.
+- `read_lead_messages`: read queued subagent-to-lead messages directly.
 
 `spawn_agent_pane` identifies the active lead pane before launching subagents when `WARPOSS_PANE_ID` is not already available in the lead process environment. Subagents are instructed to write every mid-task checkpoint to their report file before pausing, so the lead can poll reports without scraping pane output.
 
@@ -101,12 +102,14 @@ Important subdirectories:
 
 - `agents/`: agent metadata.
 - `inboxes/`: lead-to-agent follow-up instructions.
+- `lead-messages/`: queued subagent-to-lead questions, permission requests, and status updates.
 - `reports/`: checkpoint and final agent reports.
 
 ## Versioning
 
 This repo uses semver tags.
 
+- `v0.2.4`: routes subagent-to-lead messages through an internal queue instead of raw typed input in the lead pane.
 - `v0.2.3`: bakes the multi-agent coordination loop into MCP tools and standing instructions so prompts can stay task-focused.
 - `v0.2.2`: fixes pane-agent coordination by identifying the active lead pane and requiring checkpoint reports to be written to report files.
 - `v0.2.1`: adds direct subagent-to-lead messaging over the socket-backed MCP helper.

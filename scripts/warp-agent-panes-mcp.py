@@ -18,12 +18,13 @@ ROOT = Path.home() / ".warp-agent-panes"
 AGENTS = ROOT / "agents"
 REPORTS = ROOT / "reports"
 INBOXES = ROOT / "inboxes"
+LEAD_MESSAGES = ROOT / "lead-messages"
 OUTPUT_FRAMING = "headers"
 DEFAULT_REPORT_MIN_BYTES = 80
 
 
 def ensure_dirs():
-    for path in (AGENTS, REPORTS, INBOXES):
+    for path in (AGENTS, REPORTS, INBOXES, LEAD_MESSAGES):
         path.mkdir(parents=True, exist_ok=True)
 
 
@@ -131,6 +132,44 @@ def unique_agent_id(base):
     return f"{slug(base)}_{uuid.uuid4().hex[:8]}"
 
 
+def lead_message_path(lead_pane_id):
+    return LEAD_MESSAGES / f"{slug(lead_pane_id or 'unassigned')}.jsonl"
+
+
+def append_jsonl(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, sort_keys=True) + "\n")
+
+
+def read_queued_lead_messages(lead_pane_id=None, drain=True):
+    ensure_dirs()
+    paths = []
+    if lead_pane_id:
+        paths.append(lead_message_path(lead_pane_id))
+    paths.extend(path for path in sorted(LEAD_MESSAGES.glob("*.jsonl")) if path not in paths)
+
+    messages = []
+    for path in paths:
+        if not path.exists():
+            continue
+        kept = []
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                payload = json.loads(line)
+                messages.append(payload)
+            except json.JSONDecodeError:
+                kept.append(line)
+        if drain:
+            if kept:
+                path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            else:
+                path.unlink(missing_ok=True)
+    return messages
+
+
 def agent_prompt(
     agent_id,
     role,
@@ -156,7 +195,7 @@ def agent_prompt(
         f"- Write every status update, checkpoint report, permission request, and final report to {report_file} before pausing.",
         "- Append checkpoint sections to the report file so the lead can read progress without scraping pane output.",
         f"- Check {inbox_file} before major decisions and when blocked; it may contain follow-up instructions from the lead.",
-        "- If you need permission, clarification, or escalation from the lead, call the warp-agent-panes send_lead_message tool with your agent_id and message.",
+        "- If you need permission, clarification, or escalation from the lead, call the warp-agent-panes send_lead_message tool with your agent_id and message. It queues an internal lead event; do not type the request into the lead pane.",
         "- Do not create or use request files or request directories for lead communication.",
         "- If you make code changes, verify them when practical and include exact commands/results in the final report.",
         "- Do not claim completion until the final report file has been written.",
@@ -376,7 +415,10 @@ def report_status(agent_id, min_bytes, max_chars):
     if not registry_path.exists():
         return {"agent_id": agent_id, "ready": False, "status": "unknown_agent"}
     registry = json.loads(registry_path.read_text(encoding="utf-8"))
-    report_file = Path(registry["report_file"])
+    report_file_value = registry.get("report_file")
+    if not report_file_value:
+        return {"agent_id": agent_id, "ready": False, "status": "missing_report_file"}
+    report_file = Path(report_file_value)
     if not report_file.exists():
         return {
             "agent_id": agent_id,
@@ -406,12 +448,16 @@ def wait_for_agent_reports(args):
     poll_interval_ms = max(int(args.get("poll_interval_ms", 1000)), 100)
     min_bytes = int(args.get("min_bytes", DEFAULT_REPORT_MIN_BYTES))
     max_chars = int(args.get("max_chars", 12000))
+    lead_pane_id = args.get("lead_pane_id") or os.environ.get(PANE_ID_ENV_VAR)
+    drain_lead_messages = args.get("drain_lead_messages", True)
 
     deadline = time.time() + timeout_seconds
     statuses = []
+    lead_messages = []
     while True:
         statuses = [report_status(agent_id, min_bytes, max_chars) for agent_id in agent_ids]
-        if all(status.get("ready") for status in statuses):
+        lead_messages = read_queued_lead_messages(lead_pane_id, drain=drain_lead_messages)
+        if lead_messages or all(status.get("ready") for status in statuses):
             break
         if time.time() >= deadline:
             break
@@ -420,6 +466,7 @@ def wait_for_agent_reports(args):
     return json.dumps(
         {
             "all_ready": all(status.get("ready") for status in statuses),
+            "lead_messages": lead_messages,
             "statuses": statuses,
         },
         indent=2,
@@ -476,9 +523,26 @@ def send_lead_message(args):
     message = " ".join(args["message"].strip().split())
     if not message:
         raise ValueError("message may not be empty")
-    text = f"[WarpOss agent message from {agent_id}] {message}\r"
-    warposs_rpc("pane.send_keys", {"pane_id": lead_pane_id, "keys": text})
-    return f"Sent message from {agent_id} to lead pane {lead_pane_id}."
+    payload = {
+        "id": str(uuid.uuid4()),
+        "agent_id": agent_id,
+        "role": registry.get("role"),
+        "lead_pane_id": lead_pane_id,
+        "message": message,
+        "created_at": int(time.time()),
+    }
+    append_jsonl(lead_message_path(lead_pane_id), payload)
+    return f"Queued lead message from {agent_id} for lead pane {lead_pane_id}."
+
+
+def read_lead_messages(args):
+    lead_pane_id = args.get("lead_pane_id") or os.environ.get(PANE_ID_ENV_VAR)
+    drain = args.get("drain", True)
+    return json.dumps(
+        {"messages": read_queued_lead_messages(lead_pane_id, drain=drain)},
+        indent=2,
+        sort_keys=True,
+    )
 
 
 def list_agents(_args):
@@ -573,6 +637,8 @@ TOOLS = {
                 "poll_interval_ms": {"type": "integer", "default": 1000},
                 "min_bytes": {"type": "integer", "default": DEFAULT_REPORT_MIN_BYTES},
                 "max_chars": {"type": "integer", "default": 12000},
+                "lead_pane_id": {"type": "string"},
+                "drain_lead_messages": {"type": "boolean", "default": True},
             },
             "required": ["agent_ids"],
         },
@@ -609,11 +675,22 @@ TOOLS = {
     },
     "send_lead_message": {
         "fn": send_lead_message,
-        "description": "Send a question, permission request, or status update directly into the lead agent pane.",
+        "description": "Queue a question, permission request, or status update for the lead. The lead receives it through wait_for_agent_reports or read_lead_messages, not as raw typed chat input.",
         "inputSchema": {
             "type": "object",
             "properties": {"agent_id": {"type": "string"}, "message": {"type": "string"}},
             "required": ["agent_id", "message"],
+        },
+    },
+    "read_lead_messages": {
+        "fn": read_lead_messages,
+        "description": "Read queued subagent-to-lead messages such as permission requests and status updates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lead_pane_id": {"type": "string"},
+                "drain": {"type": "boolean", "default": True},
+            },
         },
     },
     "list_agents": {
@@ -673,7 +750,7 @@ def handle(message):
                 {
                     "protocolVersion": protocol_version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.3"},
+                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.4"},
                 },
             )
         elif method == "tools/list":
