@@ -2774,6 +2774,7 @@ pub struct TerminalView {
     ignore_next_set_title_event: bool,
 
     cli_subagent_views: HashMap<BlockId, ViewHandle<CLISubagentView>>,
+    opened_agent_pane_request_ids: HashSet<String>,
     cli_subagent_controller: ModelHandle<CLISubagentController>,
     use_agent_footer: ViewHandle<UseAgentToolbar>,
 
@@ -4281,6 +4282,7 @@ impl TerminalView {
             terminal_title: Default::default(),
             ignore_next_set_title_event: false,
             cli_subagent_views: Default::default(),
+            opened_agent_pane_request_ids: Default::default(),
             cli_subagent_controller,
             use_agent_footer: use_agent_button_bar,
             agent_view_controller,
@@ -8645,12 +8647,82 @@ impl TerminalView {
             model.block_list_mut().update_active_block_height();
         }
         self.maybe_emit_terminal_view_state_changed_for_long_running_block(ctx);
+        self.maybe_open_agent_pane_requests(ctx);
         self.use_agent_footer.update(ctx, |footer, ctx| {
             footer.notify_and_notify_children(ctx);
         });
 
         // Need to re-render both the alt screen and the blocklist on keypresses.
         ctx.notify();
+    }
+
+    fn maybe_open_agent_pane_requests(&mut self, ctx: &mut ViewContext<Self>) {
+        let request_ids = {
+            let model = self.model.lock();
+            let screen_text = if model.is_alt_screen_active() {
+                model.alt_screen().output_to_string()
+            } else {
+                let active_block = model.block_list().active_block();
+                format!(
+                    "{}\n{}",
+                    active_block.command_to_string(),
+                    active_block.output_to_string()
+                )
+            };
+            if !self.is_active_agent_tui(&model, &screen_text, ctx) {
+                return;
+            }
+
+            crate::terminal::agent_pane_requests::extract_agent_pane_request_ids(&screen_text)
+        };
+
+        let mut requests = Vec::new();
+        let mut loaded_request_ids = Vec::new();
+        for request_id in request_ids {
+            if !self
+                .opened_agent_pane_request_ids
+                .insert(request_id.clone())
+            {
+                continue;
+            }
+            if let Some(request) =
+                crate::terminal::agent_pane_requests::load_agent_pane_request(&request_id)
+            {
+                loaded_request_ids.push(request_id);
+                requests.push(request);
+            }
+        }
+
+        if !requests.is_empty() {
+            ctx.emit(Event::Pane(PaneEvent::OpenAgentPaneRequests { requests }));
+            for request_id in loaded_request_ids {
+                crate::terminal::agent_pane_requests::mark_agent_pane_request_consumed(&request_id);
+            }
+        }
+    }
+
+    fn is_active_agent_tui(
+        &self,
+        model: &TerminalModel,
+        screen_text: &str,
+        ctx: &AppContext,
+    ) -> bool {
+        let command_is_supported_agent = model
+            .block_list()
+            .active_block()
+            .top_level_command(self.sessions.as_ref(ctx))
+            .and_then(|command| {
+                Path::new(&command)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+            })
+            .is_some_and(|command| matches!(command.as_str(), "codex" | "claude"));
+
+        command_is_supported_agent
+            || screen_text
+                .lines()
+                .any(|line| matches!(line.trim(), "codex" | "claude"))
     }
 
     /// This function is invoked whenever we detect an SSH ControlMaster error,

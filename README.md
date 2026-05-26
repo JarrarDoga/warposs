@@ -1,112 +1,94 @@
-<a href="https://www.warp.dev">
-    <img width="1024" alt="Warp Agentic Development Environment product preview" src="https://github.com/user-attachments/assets/9976b2da-2edd-4604-a36c-8fd53719c6d4" />
-</a>
-&nbsp;
-<p align="center">
-  <a href="https://www.warp.dev"><img height="20" alt="Built with Warp" src="https://raw.githubusercontent.com/warpdotdev/brand-assets/main/Github/Built-With-Warp-Export@2x.png" /></a>
-  &nbsp;
-  <a href="https://oz.warp.dev"><img height="20" alt="Powered by Oz" src="https://raw.githubusercontent.com/warpdotdev/brand-assets/main/Github/Powered-By-Oz-Export@2x.png" /></a>
-</p>
+# WarpOss
 
-<p align="center">
-  <a href="https://www.warp.dev">Website</a>
-  ·
-  <a href="https://www.warp.dev/code">Code</a>
-  ·
-  <a href="https://www.warp.dev/agents">Agents</a>
-  ·
-  <a href="https://www.warp.dev/terminal">Terminal</a>
-  ·
-  <a href="https://www.warp.dev/drive">Drive</a>
-  ·
-  <a href="https://docs.warp.dev">Docs</a>
-  ·
-  <a href="https://www.warp.dev/blog/how-warp-works">How Warp Works</a>
-</p>
+WarpOss is a local fork of the open-source Warp client with an experimental pane workflow for coding agents.
 
-> [!NOTE]
-> OpenAI is the founding sponsor of the new, open-source Warp repository, and the new agentic management workflows are powered by GPT models.
+The goal is simple: when a lead Codex or Claude session delegates work to subagents, those subagents should open in real Warp split panes instead of disappearing into background-only tasks. The lead session can spawn agents, send follow-up instructions, read their reports, and keep the work visible while it runs.
 
-<h1></h1>
+Current version: `0.1.0`
 
-## About
+## What This Adds
 
-[Warp](https://www.warp.dev) is an agentic development environment, born out of the terminal. Use Warp's built-in coding agent, or bring your own CLI agent (Claude Code, Codex, Gemini CLI, and others).
+- A `warp-agent-panes` MCP server for spawning Codex or Claude subagents.
+- Real Warp split panes for subagent sessions.
+- A pane layout that opens the first subagent to the side of the lead session, then stacks additional subagents vertically.
+- File-backed agent coordination through per-agent inboxes and reports.
+- Defensive command normalization for Codex model and reasoning-effort arguments.
+- A local WarpOss build path that avoids App Group secure-state lookup issues in the unsigned OSS bundle.
 
-## Installation
+## Repository Layout
 
-You can [download Warp](https://www.warp.dev/download) and [read our docs](https://docs.warp.dev/) for platform-specific instructions.
+- `app/src/terminal/agent_pane_requests.rs`: parses pane request markers and loads pending agent pane requests.
+- `app/src/terminal/view.rs`: detects pane request markers in agent terminal output.
+- `app/src/pane_group/mod.rs`: opens requested subagents in split panes.
+- `scripts/warp-agent-panes-mcp.py`: MCP server used by Codex or Claude to request new Warp agent panes.
+- `crates/warp_core/src/paths.rs`: local OSS secure-state adjustment.
 
-## Warp Contributions Overview Dashboard
+## Build
 
-Explore [build.warp.dev](https://build.warp.dev) to:
-- Watch thousands of Oz agents triage issues, write specs, implement changes, and review PRs
-- View top contributors and in-flight features
-- Track your own issues with GitHub sign-in
-- Click into active agent sessions in a web-compiled Warp terminal
+This fork follows the upstream Warp build requirements. On macOS, install Xcode and the Rust toolchain used by `rust-toolchain.toml`.
 
-## Oz for OSS
-
-Maintaining a popular open-source project? [Apply for Oz credits](https://tally.so/r/LZWxqG) to explore [Oz for OSS](https://github.com/warpdotdev/oz-for-oss).
-
-Oz for OSS is our partner program for bringing the same agentic open-source management workflows used in this repository to select partner repositories. We work directly with maintainers to implement workflows for issue triage, PR review, community management, and contributor coordination in a way that fits each project.
-
-## Licensing
-
-Warp's UI framework (the `warpui_core` and `warpui` crates) are licensed under the [MIT license](LICENSE-MIT).
-
-The rest of the code in this repository is licensed under the [AGPL v3](LICENSE-AGPL).
-
-## Open Source & Contributing
-
-Warp's client codebase is open source and lives in this repository. We welcome community contributions and have designed a lightweight workflow to help new contributors get started. For the full contribution flow, read our [CONTRIBUTING.md](CONTRIBUTING.md) guide.
-
-> [!TIP]
-> **Chat with contributors and the Warp team** in the [`#oss-contributors`](https://warpcommunity.slack.com/archives/C0B0LM8N4DB) Slack channel — a good place for ad-hoc questions, design discussion, and pairing with maintainers. New here? [Join the Warp Slack community](https://go.warp.dev/join-preview) first, then jump into `#oss-contributors`.
-
-### Issue to PR
-
-Before filing, [search existing issues](https://github.com/warpdotdev/warp/issues?q=is%3Aissue+is%3Aopen+sort%3Areactions-%2B1-desc) for your bug or feature request. If nothing exists, [file an issue](https://github.com/warpdotdev/warp/issues/new/choose) using our templates. Security vulnerabilities should be reported privately as described in [CONTRIBUTING.md](CONTRIBUTING.md#reporting-security-issues).
-
-Once filed, a Warp maintainer reviews the issue and may apply a readiness label: [`ready-to-spec`](https://github.com/warpdotdev/warp/issues?q=is%3Aissue+is%3Aopen+label%3Aready-to-spec) signals the design is open for contributors to spec out, and [`ready-to-implement`](https://github.com/warpdotdev/warp/issues?q=is%3Aissue+is%3Aopen+label%3Aready-to-implement) signals the design is settled and code PRs are welcome. Anyone can pick up a labeled issue — mention **@oss-maintainers** on an issue if you'd like it considered for a readiness label.
-
-### Building the Repo Locally
-
-To build and run Warp from source:
-
-```bash
-./script/bootstrap   # platform-specific setup
-./script/run         # build and run Warp
-./script/presubmit   # fmt, clippy, and tests
+```sh
+cargo build -p warp --bin warp-oss --features gui,local_claude_codex_child_harnesses
 ```
 
-See [WARP.md](WARP.md) for the full engineering guide, including coding style, testing, and platform-specific notes.
+To run the local app bundle after building:
 
-## Joining the Team
+```sh
+cp target/debug/warp-oss target/debug/bundle/osx/WarpOss.app/Contents/MacOS/warp-oss
+codesign --force --deep --sign - target/debug/bundle/osx/WarpOss.app
+open -n target/debug/bundle/osx/WarpOss.app
+```
 
-Interested in joining the team? See our [open roles](https://www.warp.dev/careers).
+## MCP Setup
 
-## Support and Questions
+Add the MCP server to your Codex config:
 
-1. See our [docs](https://docs.warp.dev/) for a comprehensive guide to Warp's features.
-2. Join our [Slack Community](https://go.warp.dev/join-preview) to connect with other users and get help from the Warp team — contributors hang out in [`#oss-contributors`](https://warpcommunity.slack.com/archives/C0B0LM8N4DB).
-3. Try our [Preview build](https://www.warp.dev/download-preview) to test the latest experimental features.
-4. Mention **@oss-maintainers** on any issue to escalate to the team — for example, if you encounter problems with the automated agents.
+```toml
+[mcp_servers.warp-agent-panes]
+command = "/absolute/path/to/warposs/scripts/warp-agent-panes-mcp.py"
+```
 
-## Code of Conduct
+Then start Codex inside the WarpOss build and ask it to spawn subagents in separate panes.
 
-We ask everyone to be respectful and empathetic. Warp follows the [Code of Conduct](CODE_OF_CONDUCT.md). To report violations, email warp-coc at warp.dev.
+Example prompt:
 
-## Open Source Dependencies
+```text
+We are working in /path/to/project.
 
-We'd like to call out a few of the [open source dependencies](https://docs.warp.dev/help/licenses) that have helped Warp to get off the ground:
+Act as team lead. Spawn two independent subagents in separate Warp panes and coordinate with them through follow-ups.
 
-- [Tokio](https://github.com/tokio-rs/tokio)
-- [NuShell](https://github.com/nushell/nushell)
-- [Fig Completion Specs](https://github.com/withfig/autocomplete)
-- [Warp Server Framework](https://github.com/seanmonstar/warp)
-- [Alacritty](https://github.com/alacritty/alacritty)
-- [Hyper HTTP library](https://github.com/hyperium/hyper)
-- [FontKit](https://github.com/servo/font-kit)
-- [Core-foundation](https://github.com/servo/core-foundation-rs)
-- [Smol](https://github.com/smol-rs/smol)
+Subagent 1: Researcher
+Task: inspect the repo and produce exactly 5 top-priority product/features this project needs next. Include evidence from the repo and rank by impact.
+
+Subagent 2: Reviewer
+Task: audit the repo and produce exactly 10 important fixes. Order by severity then impact. For each fix include severity, issue, evidence, recommendation, validation steps, and user-facing consequence.
+
+Wait for both reports, send follow-up questions if needed, then give me one consolidated prioritized summary.
+```
+
+## Agent Files
+
+The MCP server writes coordination files under:
+
+```text
+~/.warp-agent-panes/
+```
+
+Important subdirectories:
+
+- `requests/`: pending pane launch requests consumed by WarpOss.
+- `agents/`: agent metadata.
+- `inboxes/`: lead-to-agent follow-up instructions.
+- `reports/`: final agent reports.
+
+## Versioning
+
+This repo uses semver tags.
+
+- `v0.1.0`: first public release of the experimental agent-pane workflow.
+
+## License
+
+Warp's UI framework crates, `warpui_core` and `warpui`, are licensed under the MIT license in `LICENSE-MIT`.
+
+The rest of the code is licensed under AGPL v3 in `LICENSE-AGPL`, matching the upstream Warp repository.

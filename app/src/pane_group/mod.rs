@@ -909,6 +909,11 @@ pub struct PaneGroup {
     /// be revealed from the parent's status card.
     child_agent_panes: HashMap<AIConversationId, PaneId>,
 
+    /// Lead agent pane id -> last spawned independent agent pane id. This keeps
+    /// the first worker to the right of the lead and subsequent workers stacked
+    /// below the previous worker.
+    agent_pane_split_tails: HashMap<PaneId, PaneId>,
+
     /// Host pane id → child pane ids whose share was auto-created by
     /// `inherit_share_for_local_child`. Used by `StopSharingCurrentSession`
     /// so transitively-shared children don't outlive the host's share.
@@ -3100,6 +3105,7 @@ impl PaneGroup {
             is_right_panel_maximized: false,
             pending_ambient_agent_conversation_restorations: HashMap::new(),
             child_agent_panes: HashMap::new(),
+            agent_pane_split_tails: HashMap::new(),
             transitively_shared_child_panes: HashMap::new(),
             child_agent_origin: None,
             custom_title: None,
@@ -4440,6 +4446,55 @@ impl PaneGroup {
         new_pane_id
     }
 
+    fn open_agent_pane_requests(
+        &mut self,
+        base_pane_id: PaneId,
+        requests: &[crate::terminal::agent_pane_requests::AgentPaneRequest],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let base_session_id = base_pane_id
+            .as_terminal_pane_id()
+            .or(self.active_session_id(ctx));
+        let originally_focused_pane_id = self.focused_pane_id(ctx);
+        let mut next_agent_split_base = self
+            .agent_pane_split_tails
+            .get(&base_pane_id)
+            .copied()
+            .filter(|pane_id| self.pane_contents.contains_key(pane_id));
+
+        for request in requests {
+            let (direction, split_base) = match next_agent_split_base {
+                Some(pane_id) => (Direction::Down, pane_id),
+                None => (Direction::Right, base_pane_id),
+            };
+            let new_pane_id = self.add_session_with_default_session_mode_behavior(
+                direction,
+                Some(split_base),
+                base_session_id,
+                None,
+                None,
+                DefaultSessionModeBehavior::Ignore,
+                ctx,
+            );
+            next_agent_split_base = Some(new_pane_id.into());
+
+            if let Some(terminal_view) = self.terminal_view_from_pane_id(new_pane_id, ctx) {
+                terminal_view.update(ctx, |view, ctx| {
+                    view.execute_command_or_set_pending(&request.command, ctx);
+                });
+            }
+        }
+        if let Some(tail_pane_id) = next_agent_split_base {
+            self.agent_pane_split_tails
+                .insert(base_pane_id, tail_pane_id);
+        }
+
+        if self.pane_contents.contains_key(&originally_focused_pane_id) {
+            self.focus_pane_by_id(originally_focused_pane_id, ctx);
+        }
+        ctx.emit(Event::AppStateChanged);
+    }
+
     /// Creates a terminal pane that lives off-tree as a child agent pane.
     /// Unlike `insert_terminal_pane`, the new pane is never inserted into the
     /// layout tree at creation time — it lives only in `pane_contents` and
@@ -5581,6 +5636,9 @@ impl PaneGroup {
             }
             PaneEvent::SplitDown(chosen_shell) => {
                 self.insert_terminal_pane(Direction::Down, pane_id, chosen_shell.clone(), ctx);
+            }
+            PaneEvent::OpenAgentPaneRequests { requests } => {
+                self.open_agent_pane_requests(pane_id, requests, ctx);
             }
             PaneEvent::ToggleMaximized => {
                 // The toggled pane might not be the active pane -- focus it first.

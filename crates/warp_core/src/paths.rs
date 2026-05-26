@@ -162,6 +162,13 @@ pub fn secure_state_dir() -> Option<PathBuf> {
         return None;
     }
 
+    // The ad-hoc signed OSS development app bundle does not carry the production
+    // App Group entitlement, so probing the group container can block during
+    // launch. Use the normal state directory for this bundle.
+    if ChannelState::app_id().application_name() == "WarpOss" {
+        return None;
+    }
+
     #[cfg(target_os = "macos")]
     if let Some(app_group_root) = app_group_container_path() {
         // The macOS project_path is the bundle ID (i.e. `dev.warp.Warp-Stable`).
