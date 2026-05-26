@@ -113,12 +113,22 @@ def codex_model_and_effort(raw_model):
     return raw_model, None
 
 
-def agent_prompt(agent_id, role, task, cwd, report_file, inbox_file, extra_instructions):
+def agent_prompt(
+    agent_id,
+    role,
+    task,
+    cwd,
+    report_file,
+    inbox_file,
+    lead_pane_id,
+    extra_instructions,
+):
     pieces = [
         "You are an independent coding subagent running in your own Warp pane.",
         f"Agent id: {agent_id}",
         f"Role: {role}",
         f"Working directory: {cwd}",
+        f"Team lead pane id: {lead_pane_id or 'unavailable'}",
         "",
         "Task:",
         task.strip(),
@@ -127,6 +137,8 @@ def agent_prompt(agent_id, role, task, cwd, report_file, inbox_file, extra_instr
         "- Work independently and show useful progress in this pane.",
         f"- Write your final report to {report_file}.",
         f"- Check {inbox_file} before major decisions and when blocked; it may contain follow-up instructions from the lead.",
+        "- If you need permission, clarification, or escalation from the lead, call the warp-agent-panes send_lead_message tool with your agent_id and message.",
+        "- Do not create or use request files or request directories for lead communication.",
         "- If you make code changes, verify them when practical and include exact commands/results in the final report.",
         "- Do not claim completion until the final report file has been written.",
     ]
@@ -141,11 +153,12 @@ def build_command(args, agent_id, report_file, inbox_file):
     role = args.get("role") or "worker"
     task = args["task"]
     extra = args.get("extra_instructions") or ""
+    lead_pane_id = os.environ.get(PANE_ID_ENV_VAR)
 
     if args.get("launch_command"):
         return args["launch_command"], cwd, role, agent
 
-    prompt = agent_prompt(agent_id, role, task, cwd, report_file, inbox_file, extra)
+    prompt = agent_prompt(agent_id, role, task, cwd, report_file, inbox_file, lead_pane_id, extra)
     model = args.get("model") or ("gpt-5.3-codex" if agent == "codex" else "")
 
     if agent == "claude":
@@ -192,13 +205,14 @@ def spawn_agent_pane(args):
     if not inbox_file.exists():
         inbox_file.write_text("# Follow-up instructions\n\n", encoding="utf-8")
 
+    lead_pane_id = os.environ.get(PANE_ID_ENV_VAR)
     command, cwd, role, agent = build_command(args, agent_id, report_file, inbox_file)
     result = warposs_rpc(
         "pane.split",
         {
             "command": command,
             "cwd": cwd,
-            "caller_pane_id": os.environ.get(PANE_ID_ENV_VAR),
+            "caller_pane_id": lead_pane_id,
         },
     )
     pane_id = result.get("pane_id")
@@ -208,6 +222,7 @@ def spawn_agent_pane(args):
         "agent": agent,
         "role": role,
         "cwd": cwd,
+        "lead_pane_id": lead_pane_id,
         "pane_id": pane_id,
         "report_file": str(report_file),
         "inbox_file": str(inbox_file),
@@ -247,6 +262,24 @@ def send_agent_followup(args):
     with inbox_file.open("a", encoding="utf-8") as handle:
         handle.write(f"\n## {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n{args['message'].strip()}\n")
     return f"Appended follow-up for {agent_id} to {inbox_file}."
+
+
+def send_lead_message(args):
+    agent_id = args["agent_id"]
+    registry_path = AGENTS / f"{agent_id}.json"
+    if not registry_path.exists():
+        raise ValueError(f"unknown agent_id: {agent_id}")
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    lead_pane_id = registry.get("lead_pane_id") or os.environ.get(PANE_ID_ENV_VAR)
+    if not lead_pane_id:
+        raise ValueError(f"agent {agent_id} has no recorded lead pane id")
+
+    message = " ".join(args["message"].strip().split())
+    if not message:
+        raise ValueError("message may not be empty")
+    text = f"[WarpOss agent message from {agent_id}] {message}\r"
+    warposs_rpc("pane.send_keys", {"pane_id": lead_pane_id, "keys": text})
+    return f"Sent message from {agent_id} to lead pane {lead_pane_id}."
 
 
 def list_agents(_args):
@@ -297,6 +330,15 @@ TOOLS = {
     "send_agent_followup": {
         "fn": send_agent_followup,
         "description": "Append follow-up instructions to a Warp pane agent's inbox file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"agent_id": {"type": "string"}, "message": {"type": "string"}},
+            "required": ["agent_id", "message"],
+        },
+    },
+    "send_lead_message": {
+        "fn": send_lead_message,
+        "description": "Send a question, permission request, or status update directly into the lead agent pane.",
         "inputSchema": {
             "type": "object",
             "properties": {"agent_id": {"type": "string"}, "message": {"type": "string"}},
@@ -360,7 +402,7 @@ def handle(message):
                 {
                     "protocolVersion": protocol_version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.0"},
+                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.1"},
                 },
             )
         elif method == "tools/list":

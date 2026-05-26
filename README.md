@@ -4,7 +4,7 @@ WarpOss is a local fork of the open-source Warp client with an experimental pane
 
 The goal is simple: when a lead Codex or Claude session delegates work to subagents, those subagents should open in real Warp split panes instead of disappearing into background-only tasks. The lead session can spawn agents, send follow-up instructions, read their reports, and keep the work visible while it runs.
 
-Current version: `0.2.0`
+Current version: `0.2.1`
 
 ## What This Adds
 
@@ -87,6 +87,8 @@ Implemented methods:
 - `pane.send_keys`: send text to a pane.
 - `pane.close`: close a pane.
 
+The MCP helper also exposes `send_lead_message`, which lets a subagent send a question, permission request, or status update directly back into the lead pane instead of writing request files.
+
 ## Agent Files
 
 The MCP server writes coordination files under:
@@ -105,6 +107,7 @@ Important subdirectories:
 
 This repo uses semver tags.
 
+- `v0.2.1`: adds direct subagent-to-lead messaging over the socket-backed MCP helper.
 - `v0.2.0`: replaces file-based pane spawning with a Unix domain socket transport.
 - `v0.1.0`: first public release of the experimental agent-pane workflow.
 
