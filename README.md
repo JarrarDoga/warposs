@@ -4,7 +4,7 @@ WarpOss is a local fork of the open-source Warp client with an experimental pane
 
 The goal is simple: when a lead Codex or Claude session delegates work to subagents, those subagents should open in real Warp split panes instead of disappearing into background-only tasks. The lead session can spawn agents, send follow-up instructions, read their reports, and keep the work visible while it runs.
 
-Current version: `0.2.1`
+Current version: `0.2.2`
 
 ## What This Adds
 
@@ -78,16 +78,19 @@ The socket uses newline-delimited JSON-RPC:
 Responses use this shape:
 
 ```json
-{"id":"request-id","ok":true,"result":{"pane_id":"new-pane-id"}}
+{"id":"request-id","ok":true,"result":{"pane_id":"new-pane-id","caller_pane_id":"lead-pane-id"}}
 ```
 
 Implemented methods:
 
+- `pane.identify_active`: return a stable socket id for the active pane.
 - `pane.split`: open a split pane with a command and working directory.
 - `pane.send_keys`: send text to a pane.
 - `pane.close`: close a pane.
 
 The MCP helper also exposes `send_lead_message`, which lets a subagent send a question, permission request, or status update directly back into the lead pane instead of writing request files.
+
+`spawn_agent_pane` identifies the active lead pane before launching subagents when `WARPOSS_PANE_ID` is not already available in the lead process environment. Subagents are instructed to write every mid-task checkpoint to their report file before pausing, so the lead can poll reports without scraping pane output.
 
 ## Agent Files
 
@@ -101,12 +104,13 @@ Important subdirectories:
 
 - `agents/`: agent metadata.
 - `inboxes/`: lead-to-agent follow-up instructions.
-- `reports/`: final agent reports.
+- `reports/`: checkpoint and final agent reports.
 
 ## Versioning
 
 This repo uses semver tags.
 
+- `v0.2.2`: fixes pane-agent coordination by identifying the active lead pane and requiring checkpoint reports to be written to report files.
 - `v0.2.1`: adds direct subagent-to-lead messaging over the socket-backed MCP helper.
 - `v0.2.0`: replaces file-based pane spawning with a Unix domain socket transport.
 - `v0.1.0`: first public release of the experimental agent-pane workflow.

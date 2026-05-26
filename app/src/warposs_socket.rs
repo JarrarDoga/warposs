@@ -44,6 +44,9 @@ impl RpcError {
 }
 
 enum SocketCommand {
+    IdentifyActive {
+        response_tx: oneshot::Sender<RpcResult>,
+    },
     Split {
         caller_pane_id: Option<String>,
         command: String,
@@ -111,6 +114,20 @@ impl SingletonEntity for WarpOssSocketServer {}
 
 fn handle_socket_command(command: SocketCommand, ctx: &mut ModelContext<WarpOssSocketServer>) {
     match command {
+        SocketCommand::IdentifyActive { response_tx } => {
+            let Some(pane_group) = pane_group_for_socket_request(None, ctx) else {
+                let _ = response_tx.send(Err(RpcError::new(
+                    "pane_not_found",
+                    "No WarpOss pane group is available",
+                )));
+                return;
+            };
+
+            let result = pane_group.update(ctx, |pane_group, ctx| {
+                Ok(json!({ "pane_id": pane_group.focused_warposs_socket_pane_id(ctx) }))
+            });
+            let _ = response_tx.send(result);
+        }
         SocketCommand::Split {
             caller_pane_id,
             command,
@@ -129,7 +146,9 @@ fn handle_socket_command(command: SocketCommand, ctx: &mut ModelContext<WarpOssS
             let result = pane_group.update(ctx, |pane_group, ctx| {
                 pane_group.open_warposs_socket_split(caller_pane_id.as_deref(), command, cwd, ctx)
             });
-            let _ = response_tx.send(result.map(|pane_id| json!({ "pane_id": pane_id })));
+            let _ = response_tx.send(result.map(|(pane_id, caller_pane_id)| {
+                json!({ "pane_id": pane_id, "caller_pane_id": caller_pane_id })
+            }));
         }
         SocketCommand::SendKeys {
             pane_id,
@@ -284,6 +303,18 @@ async fn handle_rpc_line(line: &str, tx: &Sender<SocketCommand>) -> String {
 
 async fn dispatch_rpc(request: RpcRequest, tx: &Sender<SocketCommand>) -> RpcResult {
     match request.method.as_str() {
+        "pane.identify_active" => {
+            let (response_tx, response_rx) = oneshot::channel();
+            tx.send(SocketCommand::IdentifyActive { response_tx })
+                .await
+                .map_err(|_| RpcError::new("server_unavailable", "WarpOss UI channel is closed"))?;
+            response_rx.await.map_err(|_| {
+                RpcError::new(
+                    "server_unavailable",
+                    "WarpOss UI dropped the identify_active response",
+                )
+            })?
+        }
         "pane.split" => {
             let params: SplitParams = serde_json::from_value(request.params)
                 .map_err(|error| RpcError::new("invalid_params", error.to_string()))?;

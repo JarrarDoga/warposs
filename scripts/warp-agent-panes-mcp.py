@@ -135,7 +135,8 @@ def agent_prompt(
         "",
         "Operating rules:",
         "- Work independently and show useful progress in this pane.",
-        f"- Write your final report to {report_file}.",
+        f"- Write every status update, checkpoint report, permission request, and final report to {report_file} before pausing.",
+        "- Append checkpoint sections to the report file so the lead can read progress without scraping pane output.",
         f"- Check {inbox_file} before major decisions and when blocked; it may contain follow-up instructions from the lead.",
         "- If you need permission, clarification, or escalation from the lead, call the warp-agent-panes send_lead_message tool with your agent_id and message.",
         "- Do not create or use request files or request directories for lead communication.",
@@ -153,7 +154,7 @@ def build_command(args, agent_id, report_file, inbox_file):
     role = args.get("role") or "worker"
     task = args["task"]
     extra = args.get("extra_instructions") or ""
-    lead_pane_id = os.environ.get(PANE_ID_ENV_VAR)
+    lead_pane_id = args.get("_lead_pane_id") or os.environ.get(PANE_ID_ENV_VAR)
 
     if args.get("launch_command"):
         return args["launch_command"], cwd, role, agent
@@ -206,6 +207,9 @@ def spawn_agent_pane(args):
         inbox_file.write_text("# Follow-up instructions\n\n", encoding="utf-8")
 
     lead_pane_id = os.environ.get(PANE_ID_ENV_VAR)
+    if not lead_pane_id:
+        lead_pane_id = warposs_rpc("pane.identify_active", {}).get("pane_id")
+    args["_lead_pane_id"] = lead_pane_id
     command, cwd, role, agent = build_command(args, agent_id, report_file, inbox_file)
     result = warposs_rpc(
         "pane.split",
@@ -216,6 +220,7 @@ def spawn_agent_pane(args):
         },
     )
     pane_id = result.get("pane_id")
+    lead_pane_id = result.get("caller_pane_id") or lead_pane_id
 
     registry = {
         "id": agent_id,
@@ -261,6 +266,15 @@ def send_agent_followup(args):
     inbox_file.parent.mkdir(parents=True, exist_ok=True)
     with inbox_file.open("a", encoding="utf-8") as handle:
         handle.write(f"\n## {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n{args['message'].strip()}\n")
+    pane_id = registry.get("pane_id")
+    if pane_id:
+        warposs_rpc(
+            "pane.send_keys",
+            {
+                "pane_id": pane_id,
+                "keys": "Check your WarpOss inbox for new lead follow-up instructions.\r",
+            },
+        )
     return f"Appended follow-up for {agent_id} to {inbox_file}."
 
 
@@ -402,7 +416,7 @@ def handle(message):
                 {
                     "protocolVersion": protocol_version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.1"},
+                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.2"},
                 },
             )
         elif method == "tools/list":

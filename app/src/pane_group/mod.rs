@@ -4462,16 +4462,33 @@ impl PaneGroup {
             })
     }
 
+    fn ensure_warposs_socket_id_for_pane(&mut self, pane_id: PaneId) -> String {
+        if let Some(socket_id) = self.warposs_socket_id_for_pane(pane_id) {
+            return socket_id;
+        }
+
+        let socket_id = Uuid::new_v4().to_string();
+        self.warposs_socket_pane_ids
+            .insert(socket_id.clone(), pane_id);
+        socket_id
+    }
+
+    pub(crate) fn focused_warposs_socket_pane_id(&mut self, ctx: &mut ViewContext<Self>) -> String {
+        let pane_id = self.focused_pane_id(ctx);
+        self.ensure_warposs_socket_id_for_pane(pane_id)
+    }
+
     pub(crate) fn open_warposs_socket_split(
         &mut self,
         caller_pane_id: Option<&str>,
         command: String,
         cwd: Option<PathBuf>,
         ctx: &mut ViewContext<Self>,
-    ) -> Result<String, crate::warposs_socket::RpcError> {
+    ) -> Result<(String, String), crate::warposs_socket::RpcError> {
         let base_pane_id = caller_pane_id
             .and_then(|pane_id| self.warposs_socket_pane_ids.get(pane_id).copied())
             .unwrap_or_else(|| self.focused_pane_id(ctx));
+        let base_socket_pane_id = self.ensure_warposs_socket_id_for_pane(base_pane_id);
         let base_session_id = base_pane_id
             .as_terminal_pane_id()
             .or(self.active_session_id(ctx));
@@ -4524,6 +4541,7 @@ impl PaneGroup {
         }
         ctx.emit(Event::AppStateChanged);
         self.warposs_socket_id_for_pane(new_pane_id.into())
+            .map(|new_socket_pane_id| (new_socket_pane_id, base_socket_pane_id))
             .ok_or_else(|| {
                 crate::warposs_socket::RpcError::new(
                     "pane_id_missing",
