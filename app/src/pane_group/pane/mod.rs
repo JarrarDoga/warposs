@@ -1102,9 +1102,6 @@ pub enum PaneEvent {
     SplitRight(Option<AvailableShell>),
     SplitUp(Option<AvailableShell>),
     SplitDown(Option<AvailableShell>),
-    OpenAgentPaneRequests {
-        requests: Vec<crate::terminal::agent_pane_requests::AgentPaneRequest>,
-    },
     ToggleMaximized,
     /// Make this pane the focused pane.
     FocusSelf,

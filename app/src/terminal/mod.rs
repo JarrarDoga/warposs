@@ -18,7 +18,6 @@ use warpui::units::{IntoPixels, Lines, Pixels};
 use warpui::{AppContext, WindowId};
 mod block_list_settings;
 
-pub mod agent_pane_requests;
 mod alias;
 mod alt_screen;
 pub mod alt_screen_reporting;

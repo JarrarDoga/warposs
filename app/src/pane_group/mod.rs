@@ -914,6 +914,9 @@ pub struct PaneGroup {
     /// below the previous worker.
     agent_pane_split_tails: HashMap<PaneId, PaneId>,
 
+    /// Stable pane ids exposed to the WarpOss socket API.
+    warposs_socket_pane_ids: HashMap<String, PaneId>,
+
     /// Host pane id → child pane ids whose share was auto-created by
     /// `inherit_share_for_local_child`. Used by `StopSharingCurrentSession`
     /// so transitively-shared children don't outlive the host's share.
@@ -3106,6 +3109,7 @@ impl PaneGroup {
             pending_ambient_agent_conversation_restorations: HashMap::new(),
             child_agent_panes: HashMap::new(),
             agent_pane_split_tails: HashMap::new(),
+            warposs_socket_pane_ids: HashMap::new(),
             transitively_shared_child_panes: HashMap::new(),
             child_agent_origin: None,
             custom_title: None,
@@ -4446,12 +4450,28 @@ impl PaneGroup {
         new_pane_id
     }
 
-    fn open_agent_pane_requests(
+    pub(crate) fn has_warposs_socket_pane_id(&self, pane_id: &str) -> bool {
+        self.warposs_socket_pane_ids.contains_key(pane_id)
+    }
+
+    fn warposs_socket_id_for_pane(&self, pane_id: PaneId) -> Option<String> {
+        self.warposs_socket_pane_ids
+            .iter()
+            .find_map(|(socket_id, mapped_pane_id)| {
+                (*mapped_pane_id == pane_id).then_some(socket_id.clone())
+            })
+    }
+
+    pub(crate) fn open_warposs_socket_split(
         &mut self,
-        base_pane_id: PaneId,
-        requests: &[crate::terminal::agent_pane_requests::AgentPaneRequest],
+        caller_pane_id: Option<&str>,
+        command: String,
+        cwd: Option<PathBuf>,
         ctx: &mut ViewContext<Self>,
-    ) {
+    ) -> Result<String, crate::warposs_socket::RpcError> {
+        let base_pane_id = caller_pane_id
+            .and_then(|pane_id| self.warposs_socket_pane_ids.get(pane_id).copied())
+            .unwrap_or_else(|| self.focused_pane_id(ctx));
         let base_session_id = base_pane_id
             .as_terminal_pane_id()
             .or(self.active_session_id(ctx));
@@ -4462,12 +4482,22 @@ impl PaneGroup {
             .copied()
             .filter(|pane_id| self.pane_contents.contains_key(pane_id));
 
-        for request in requests {
-            let (direction, split_base) = match next_agent_split_base {
-                Some(pane_id) => (Direction::Down, pane_id),
-                None => (Direction::Right, base_pane_id),
-            };
-            let new_pane_id = self.add_session_with_default_session_mode_behavior(
+        let (direction, split_base) = match next_agent_split_base {
+            Some(pane_id) => (Direction::Down, pane_id),
+            None => (Direction::Right, base_pane_id),
+        };
+        let new_pane_id = if let Some(cwd) = cwd.filter(|path| path.is_dir()) {
+            self.add_session_in_directory(
+                direction,
+                Some(split_base),
+                None,
+                Some(cwd),
+                None,
+                DefaultSessionModeBehavior::Ignore,
+                ctx,
+            )
+        } else {
+            self.add_session_with_default_session_mode_behavior(
                 direction,
                 Some(split_base),
                 base_session_id,
@@ -4475,14 +4505,14 @@ impl PaneGroup {
                 None,
                 DefaultSessionModeBehavior::Ignore,
                 ctx,
-            );
-            next_agent_split_base = Some(new_pane_id.into());
+            )
+        };
+        next_agent_split_base = Some(new_pane_id.into());
 
-            if let Some(terminal_view) = self.terminal_view_from_pane_id(new_pane_id, ctx) {
-                terminal_view.update(ctx, |view, ctx| {
-                    view.execute_command_or_set_pending(&request.command, ctx);
-                });
-            }
+        if let Some(terminal_view) = self.terminal_view_from_pane_id(new_pane_id, ctx) {
+            terminal_view.update(ctx, |view, ctx| {
+                view.execute_command_or_set_pending(&command, ctx);
+            });
         }
         if let Some(tail_pane_id) = next_agent_split_base {
             self.agent_pane_split_tails
@@ -4493,6 +4523,52 @@ impl PaneGroup {
             self.focus_pane_by_id(originally_focused_pane_id, ctx);
         }
         ctx.emit(Event::AppStateChanged);
+        self.warposs_socket_id_for_pane(new_pane_id.into())
+            .ok_or_else(|| {
+                crate::warposs_socket::RpcError::new(
+                    "pane_id_missing",
+                    "Created pane did not receive a WarpOss socket pane id",
+                )
+            })
+    }
+
+    pub(crate) fn send_keys_to_warposs_socket_pane(
+        &mut self,
+        socket_pane_id: &str,
+        keys: String,
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<(), crate::warposs_socket::RpcError> {
+        let Some(pane_id) = self.warposs_socket_pane_ids.get(socket_pane_id).copied() else {
+            return Err(crate::warposs_socket::RpcError::new(
+                "pane_not_found",
+                format!("No pane found for id {socket_pane_id}"),
+            ));
+        };
+        let Some(terminal_view) = self.terminal_view_from_pane_id(pane_id, ctx) else {
+            return Err(crate::warposs_socket::RpcError::new(
+                "pane_not_terminal",
+                format!("Pane {socket_pane_id} is not a terminal pane"),
+            ));
+        };
+        terminal_view.update(ctx, |view, ctx| {
+            view.write_to_pty(keys.into_bytes(), ctx);
+        });
+        Ok(())
+    }
+
+    pub(crate) fn close_warposs_socket_pane(
+        &mut self,
+        socket_pane_id: &str,
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<(), crate::warposs_socket::RpcError> {
+        let Some(pane_id) = self.warposs_socket_pane_ids.get(socket_pane_id).copied() else {
+            return Err(crate::warposs_socket::RpcError::new(
+                "pane_not_found",
+                format!("No pane found for id {socket_pane_id}"),
+            ));
+        };
+        self.close_pane(pane_id, ctx);
+        Ok(())
     }
 
     /// Creates a terminal pane that lives off-tree as a child agent pane.
@@ -4520,7 +4596,7 @@ impl PaneGroup {
             &is_shared_session_creator,
             IsSharedSessionCreator::Yes { .. }
         );
-        let (pane_data, _view) = self.create_terminal_pane_data(
+        let (pane_data, _view, warposs_pane_id) = self.create_terminal_pane_data(
             startup_directory,
             env_vars,
             is_shared_session_creator,
@@ -4529,6 +4605,8 @@ impl PaneGroup {
             ctx,
         );
         let new_pane_id = pane_data.terminal_pane_id();
+        self.warposs_socket_pane_ids
+            .insert(warposs_pane_id, new_pane_id.into());
         if is_transitively_shared {
             self.transitively_shared_child_panes
                 .entry(base_pane_id)
@@ -5264,6 +5342,8 @@ impl PaneGroup {
         if !self.pane_contents.contains_key(&pane_id) {
             return;
         }
+        self.warposs_socket_pane_ids
+            .retain(|_, mapped_pane_id| *mapped_pane_id != pane_id);
 
         // Child agent panes return to off-tree state instead of being
         // destroyed; future pill clicks re-host the same view. The view
@@ -5636,9 +5716,6 @@ impl PaneGroup {
             }
             PaneEvent::SplitDown(chosen_shell) => {
                 self.insert_terminal_pane(Direction::Down, pane_id, chosen_shell.clone(), ctx);
-            }
-            PaneEvent::OpenAgentPaneRequests { requests } => {
-                self.open_agent_pane_requests(pane_id, requests, ctx);
             }
             PaneEvent::ToggleMaximized => {
                 // The toggled pane might not be the active pane -- focus it first.
@@ -6928,13 +7005,22 @@ impl PaneGroup {
     fn create_terminal_pane_data(
         &self,
         startup_directory: Option<PathBuf>,
-        env_vars: HashMap<OsString, OsString>,
+        mut env_vars: HashMap<OsString, OsString>,
         is_shared_session_creator: IsSharedSessionCreator,
         chosen_shell: Option<AvailableShell>,
         conversation_restoration: Option<ConversationRestorationInNewPaneType>,
         ctx: &mut ViewContext<Self>,
-    ) -> (TerminalPane, ViewHandle<TerminalView>) {
+    ) -> (TerminalPane, ViewHandle<TerminalView>, String) {
         let uuid = Uuid::new_v4();
+        let warposs_pane_id = uuid.to_string();
+        env_vars.insert(
+            OsString::from(crate::warposs_socket::SOCKET_ENV_VAR),
+            OsString::from(crate::warposs_socket::socket_path()),
+        );
+        env_vars.insert(
+            OsString::from(crate::warposs_socket::PANE_ID_ENV_VAR),
+            OsString::from(&warposs_pane_id),
+        );
         let resources = TerminalViewResources {
             tips_completed: self.tips_completed.clone(),
             server_api: self.server_api.clone(),
@@ -6967,7 +7053,7 @@ impl PaneGroup {
             ctx,
         );
 
-        (pane_data, view)
+        (pane_data, view, warposs_pane_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6987,7 +7073,7 @@ impl PaneGroup {
         ) && conversation_restoration.is_none()
             && AISettings::as_ref(ctx).default_session_mode(ctx) == DefaultSessionMode::Agent;
 
-        let (pane_data, view) = self.create_terminal_pane_data(
+        let (pane_data, view, warposs_pane_id) = self.create_terminal_pane_data(
             startup_directory,
             HashMap::new(),
             IsSharedSessionCreator::No,
@@ -6996,6 +7082,8 @@ impl PaneGroup {
             ctx,
         );
         let new_pane_id = pane_data.terminal_pane_id();
+        self.warposs_socket_pane_ids
+            .insert(warposs_pane_id, new_pane_id.into());
 
         let _ = self.add_pane(direction, base_pane_id, Box::new(pane_data), true, ctx);
 

@@ -92,6 +92,7 @@ mod vim_registers;
 mod voice;
 mod voltron;
 mod warp_managed_paths_watcher;
+mod warposs_socket;
 #[cfg(target_family = "wasm")]
 mod wasm_nux_dialog;
 mod window_settings;
@@ -1565,6 +1566,7 @@ pub(crate) fn initialize_app(
     code::editor::find::view::init(ctx);
     workspace::init(ctx);
     pane_group::init(ctx);
+    warposs_socket::init(ctx);
     terminal::init(ctx);
     input::init(ctx);
     editor::init(ctx);

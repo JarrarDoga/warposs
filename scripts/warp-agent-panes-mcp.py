@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
+import errno
 import json
 import os
 import shlex
+import socket
+import stat
 import sys
 import time
 import uuid
 from pathlib import Path
 
 
+DEFAULT_SOCKET_PATH = "/tmp/warposs.sock"
+SOCKET_ENV_VAR = "WARPOSS_SOCKET_PATH"
+PANE_ID_ENV_VAR = "WARPOSS_PANE_ID"
 ROOT = Path.home() / ".warp-agent-panes"
-REQUESTS = ROOT / "requests"
 AGENTS = ROOT / "agents"
 REPORTS = ROOT / "reports"
 INBOXES = ROOT / "inboxes"
@@ -17,8 +22,80 @@ OUTPUT_FRAMING = "headers"
 
 
 def ensure_dirs():
-    for path in (REQUESTS, AGENTS, REPORTS, INBOXES):
+    for path in (AGENTS, REPORTS, INBOXES):
         path.mkdir(parents=True, exist_ok=True)
+
+
+def socket_path():
+    path = os.environ.get(SOCKET_ENV_VAR, "").strip()
+    return path or DEFAULT_SOCKET_PATH
+
+
+def validate_socket_path(path):
+    st = os.stat(path)
+    if not stat.S_ISSOCK(st.st_mode):
+        raise RuntimeError(f"Path exists at {path} but is not a Unix socket")
+    if st.st_uid != os.getuid():
+        raise RuntimeError(f"Socket at {path} is not owned by the current user")
+    if st.st_mode & 0o077:
+        raise RuntimeError(f"Socket at {path} is not owner-only")
+
+
+def connect_socket_with_retry(path):
+    last_error = None
+    for attempt in range(10):
+        try:
+            validate_socket_path(path)
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                client.connect(path)
+                return client
+            except OSError:
+                client.close()
+                raise
+        except OSError as exc:
+            last_error = exc
+            if exc.errno in {
+                errno.ENOENT,
+                errno.ECONNREFUSED,
+                errno.EAGAIN,
+                errno.EWOULDBLOCK,
+            } and attempt < 9:
+                time.sleep(0.2)
+                continue
+            raise RuntimeError(f"Failed to connect to WarpOss socket at {path}: {exc}") from exc
+        except RuntimeError:
+            raise
+    raise RuntimeError(f"Failed to connect to WarpOss socket at {path}: {last_error}")
+
+
+def warposs_rpc(method, params):
+    request_id = str(uuid.uuid4())
+    request = {"id": request_id, "method": method, "params": params}
+    path = socket_path()
+
+    with connect_socket_with_retry(path) as client:
+        payload = json.dumps(request, separators=(",", ":")).encode("utf-8") + b"\n"
+        client.sendall(payload)
+        response = b""
+        while not response.endswith(b"\n"):
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            response += chunk
+
+    if not response:
+        raise RuntimeError("WarpOss socket closed before sending a response")
+
+    message = json.loads(response.decode("utf-8"))
+    if message.get("id") != request_id:
+        raise RuntimeError("WarpOss socket returned a mismatched response id")
+    if not message.get("ok"):
+        error = message.get("error") or {}
+        code = error.get("code") or "unknown_error"
+        text = error.get("message") or "Unknown WarpOss socket error"
+        raise RuntimeError(f"{code}: {text}")
+    return message.get("result") or {}
 
 
 def shell_join(parts):
@@ -116,26 +193,32 @@ def spawn_agent_pane(args):
         inbox_file.write_text("# Follow-up instructions\n\n", encoding="utf-8")
 
     command, cwd, role, agent = build_command(args, agent_id, report_file, inbox_file)
-    request = {
+    result = warposs_rpc(
+        "pane.split",
+        {
+            "command": command,
+            "cwd": cwd,
+            "caller_pane_id": os.environ.get(PANE_ID_ENV_VAR),
+        },
+    )
+    pane_id = result.get("pane_id")
+
+    registry = {
         "id": agent_id,
-        "command": command,
         "agent": agent,
         "role": role,
-        "created_at": int(time.time()),
-    }
-    registry = {
-        **request,
         "cwd": cwd,
+        "pane_id": pane_id,
         "report_file": str(report_file),
         "inbox_file": str(inbox_file),
         "task": args["task"],
+        "created_at": int(time.time()),
     }
-    write_json(REQUESTS / f"{agent_id}.json", request)
     write_json(AGENTS / f"{agent_id}.json", registry)
 
     return (
-        f"Warp will open a real {agent} subagent pane for {agent_id}.\n"
-        f"[[WARP_AGENT_PANE_V1 id={agent_id}]]\n"
+        f"Warp opened a real {agent} subagent pane for {agent_id}.\n"
+        f"Pane id: {pane_id}\n"
         f"Report file: {report_file}\n"
         f"Inbox file: {inbox_file}"
     )
@@ -277,7 +360,7 @@ def handle(message):
                 {
                     "protocolVersion": protocol_version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "warp-agent-panes", "version": "0.1.0"},
+                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.0"},
                 },
             )
         elif method == "tools/list":

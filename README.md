@@ -4,11 +4,11 @@ WarpOss is a local fork of the open-source Warp client with an experimental pane
 
 The goal is simple: when a lead Codex or Claude session delegates work to subagents, those subagents should open in real Warp split panes instead of disappearing into background-only tasks. The lead session can spawn agents, send follow-up instructions, read their reports, and keep the work visible while it runs.
 
-Current version: `0.1.0`
+Current version: `0.2.0`
 
 ## What This Adds
 
-- A `warp-agent-panes` MCP server for spawning Codex or Claude subagents.
+- A `warp-agent-panes` MCP server for spawning Codex or Claude subagents through a Unix domain socket.
 - Real Warp split panes for subagent sessions.
 - A pane layout that opens the first subagent to the side of the lead session, then stacks additional subagents vertically.
 - File-backed agent coordination through per-agent inboxes and reports.
@@ -17,10 +17,9 @@ Current version: `0.1.0`
 
 ## Repository Layout
 
-- `app/src/terminal/agent_pane_requests.rs`: parses pane request markers and loads pending agent pane requests.
-- `app/src/terminal/view.rs`: detects pane request markers in agent terminal output.
-- `app/src/pane_group/mod.rs`: opens requested subagents in split panes.
-- `scripts/warp-agent-panes-mcp.py`: MCP server used by Codex or Claude to request new Warp agent panes.
+- `app/src/warposs_socket.rs`: runs the WarpOss Unix socket server and dispatches JSON-RPC pane requests.
+- `app/src/pane_group/mod.rs`: opens requested subagents in split panes and tracks socket pane ids.
+- `scripts/warp-agent-panes-mcp.py`: MCP server used by Codex or Claude to request new Warp agent panes through the socket.
 - `crates/warp_core/src/paths.rs`: local OSS secure-state adjustment.
 
 ## Build
@@ -66,6 +65,28 @@ Task: audit the repo and produce exactly 10 important fixes. Order by severity t
 Wait for both reports, send follow-up questions if needed, then give me one consolidated prioritized summary.
 ```
 
+## Socket API
+
+WarpOss listens on `/tmp/warposs.sock` by default. The socket path is injected into every new pane as `WARPOSS_SOCKET_PATH`, and each pane also receives a stable `WARPOSS_PANE_ID`.
+
+The socket uses newline-delimited JSON-RPC:
+
+```json
+{"id":"request-id","method":"pane.split","params":{"command":"echo hello","cwd":"/tmp","caller_pane_id":"pane-id"}}
+```
+
+Responses use this shape:
+
+```json
+{"id":"request-id","ok":true,"result":{"pane_id":"new-pane-id"}}
+```
+
+Implemented methods:
+
+- `pane.split`: open a split pane with a command and working directory.
+- `pane.send_keys`: send text to a pane.
+- `pane.close`: close a pane.
+
 ## Agent Files
 
 The MCP server writes coordination files under:
@@ -76,7 +97,6 @@ The MCP server writes coordination files under:
 
 Important subdirectories:
 
-- `requests/`: pending pane launch requests consumed by WarpOss.
 - `agents/`: agent metadata.
 - `inboxes/`: lead-to-agent follow-up instructions.
 - `reports/`: final agent reports.
@@ -85,6 +105,7 @@ Important subdirectories:
 
 This repo uses semver tags.
 
+- `v0.2.0`: replaces file-based pane spawning with a Unix domain socket transport.
 - `v0.1.0`: first public release of the experimental agent-pane workflow.
 
 ## License
