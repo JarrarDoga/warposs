@@ -19,6 +19,7 @@ AGENTS = ROOT / "agents"
 REPORTS = ROOT / "reports"
 INBOXES = ROOT / "inboxes"
 OUTPUT_FRAMING = "headers"
+DEFAULT_REPORT_MIN_BYTES = 80
 
 
 def ensure_dirs():
@@ -113,6 +114,23 @@ def codex_model_and_effort(raw_model):
     return raw_model, None
 
 
+def slug(value):
+    text = "".join(ch.lower() if ch.isalnum() else "_" for ch in value.strip())
+    text = "_".join(part for part in text.split("_") if part)
+    return text or f"agent_{uuid.uuid4().hex[:8]}"
+
+
+def unique_agent_id(base):
+    candidate = slug(base)
+    if not (AGENTS / f"{candidate}.json").exists():
+        return candidate
+    for index in range(2, 1000):
+        candidate = f"{slug(base)}_{index}"
+        if not (AGENTS / f"{candidate}.json").exists():
+            return candidate
+    return f"{slug(base)}_{uuid.uuid4().hex[:8]}"
+
+
 def agent_prompt(
     agent_id,
     role,
@@ -146,6 +164,33 @@ def agent_prompt(
     if extra_instructions:
         pieces.extend(["", "Extra instructions:", extra_instructions.strip()])
     return "\n".join(pieces)
+
+
+def workflow_agent_task(project_task, role, responsibility, checkpoint_count):
+    checkpoint_count = max(1, int(checkpoint_count or 1))
+    checkpoint_lines = [
+        f"- Produce CHECKPOINT {index}/{checkpoint_count} in your report file, then pause for lead follow-up."
+        for index in range(1, checkpoint_count + 1)
+    ]
+    return "\n".join(
+        [
+            f"You are the {role} subagent for this lead-managed WarpOss workflow.",
+            "",
+            "Overall task:",
+            project_task.strip(),
+            "",
+            "Your responsibility:",
+            responsibility.strip(),
+            "",
+            "Built-in coordination protocol:",
+            "- Do not ask the user to provide polling, waiting, report-file, or pane-management instructions.",
+            "- Put all findings in your assigned report file before you pause.",
+            "- Each checkpoint must include: progress, concrete findings, blockers or open questions, and next step recommendation.",
+            *checkpoint_lines,
+            "- After the final checkpoint follow-up, write FINAL REPORT in the same report file.",
+            "- If there are no open questions at a checkpoint, say so explicitly and recommend whether the lead should let you continue.",
+        ]
+    )
 
 
 def build_command(args, agent_id, report_file, inbox_file):
@@ -244,6 +289,76 @@ def spawn_agent_pane(args):
     )
 
 
+def default_team_agents(task):
+    return [
+        {
+            "agent_id": "researcher",
+            "role": "researcher",
+            "task": (
+                "Map the repository and task context. Identify the highest-risk unknowns, "
+                "important files, relevant existing behavior, and recommended implementation approach."
+            ),
+        },
+        {
+            "agent_id": "reviewer",
+            "role": "reviewer",
+            "task": (
+                "Review the repository and proposed task from a risk/quality perspective. "
+                "Identify likely bugs, architecture concerns, missing tests, and validation steps."
+            ),
+        },
+    ]
+
+
+def spawn_agent_team(args):
+    ensure_dirs()
+    project_task = args["task"]
+    cwd = os.path.abspath(os.path.expanduser(args.get("cwd") or os.getcwd()))
+    checkpoint_count = args.get("checkpoint_count", 1)
+    agent = args.get("agent", "codex")
+    model = args.get("model")
+    approval_policy = args.get("approval_policy") or "never"
+    sandbox = args.get("sandbox") or "danger-full-access"
+    extra = args.get("extra_instructions") or ""
+    specs = args.get("agents") or default_team_agents(project_task)
+
+    spawned = []
+    for spec in specs:
+        role = spec.get("role") or "worker"
+        base_id = spec.get("agent_id") or role
+        agent_id = unique_agent_id(base_id)
+        responsibility = spec.get("task") or spec.get("responsibility") or project_task
+        task = workflow_agent_task(project_task, role, responsibility, checkpoint_count)
+        if extra:
+            task = f"{task}\n\nWorkflow-wide extra instructions:\n{extra.strip()}"
+        result_text = spawn_agent_pane(
+            {
+                "agent_id": agent_id,
+                "agent": spec.get("agent") or agent,
+                "model": spec.get("model") or model,
+                "role": role,
+                "cwd": spec.get("cwd") or cwd,
+                "task": task,
+                "approval_policy": spec.get("approval_policy") or approval_policy,
+                "sandbox": spec.get("sandbox") or sandbox,
+                "extra_instructions": spec.get("extra_instructions") or "",
+            }
+        )
+        spawned.append({"agent_id": agent_id, "role": role, "result": result_text})
+
+    return json.dumps(
+        {
+            "workflow": "started",
+            "task": project_task,
+            "checkpoint_count": checkpoint_count,
+            "agents": spawned,
+            "lead_next_step": "Call wait_for_agent_reports with these agent_ids; do not ask the user to manage polling.",
+        },
+        indent=2,
+        sort_keys=True,
+    )
+
+
 def read_agent_report(args):
     agent_id = args["agent_id"]
     registry_path = AGENTS / f"{agent_id}.json"
@@ -254,6 +369,62 @@ def read_agent_report(args):
     if not report_file.exists():
         return f"No report has been written yet for {agent_id}. Expected: {report_file}"
     return report_file.read_text(encoding="utf-8")
+
+
+def report_status(agent_id, min_bytes, max_chars):
+    registry_path = AGENTS / f"{agent_id}.json"
+    if not registry_path.exists():
+        return {"agent_id": agent_id, "ready": False, "status": "unknown_agent"}
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    report_file = Path(registry["report_file"])
+    if not report_file.exists():
+        return {
+            "agent_id": agent_id,
+            "ready": False,
+            "status": "missing_report",
+            "report_file": str(report_file),
+        }
+    content = report_file.read_text(encoding="utf-8", errors="replace")
+    ready = len(content.strip()) >= min_bytes
+    if max_chars and len(content) > max_chars:
+        content = content[:max_chars] + "\n\n[truncated]"
+    return {
+        "agent_id": agent_id,
+        "ready": ready,
+        "status": "ready" if ready else "report_too_small",
+        "bytes": report_file.stat().st_size,
+        "report_file": str(report_file),
+        "content": content,
+    }
+
+
+def wait_for_agent_reports(args):
+    agent_ids = args.get("agent_ids") or []
+    if not agent_ids:
+        raise ValueError("agent_ids is required")
+    timeout_seconds = min(float(args.get("timeout_seconds", 30)), 300.0)
+    poll_interval_ms = max(int(args.get("poll_interval_ms", 1000)), 100)
+    min_bytes = int(args.get("min_bytes", DEFAULT_REPORT_MIN_BYTES))
+    max_chars = int(args.get("max_chars", 12000))
+
+    deadline = time.time() + timeout_seconds
+    statuses = []
+    while True:
+        statuses = [report_status(agent_id, min_bytes, max_chars) for agent_id in agent_ids]
+        if all(status.get("ready") for status in statuses):
+            break
+        if time.time() >= deadline:
+            break
+        time.sleep(poll_interval_ms / 1000.0)
+
+    return json.dumps(
+        {
+            "all_ready": all(status.get("ready") for status in statuses),
+            "statuses": statuses,
+        },
+        indent=2,
+        sort_keys=True,
+    )
 
 
 def send_agent_followup(args):
@@ -276,6 +447,20 @@ def send_agent_followup(args):
             },
         )
     return f"Appended follow-up for {agent_id} to {inbox_file}."
+
+
+def send_agent_followups(args):
+    followups = args.get("followups") or []
+    if not followups:
+        raise ValueError("followups is required")
+    results = []
+    for followup in followups:
+        results.append(
+            send_agent_followup(
+                {"agent_id": followup["agent_id"], "message": followup["message"]}
+            )
+        )
+    return "\n".join(results)
 
 
 def send_lead_message(args):
@@ -310,6 +495,42 @@ def list_agents(_args):
 
 
 TOOLS = {
+    "spawn_agent_team": {
+        "fn": spawn_agent_team,
+        "description": "Start a lead-managed multi-agent WarpOss workflow from a plain task. This bakes in report files, checkpoints, pane spawning, and the lead polling protocol.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "cwd": {"type": "string"},
+                "checkpoint_count": {"type": "integer", "default": 1},
+                "agent": {"type": "string", "enum": ["codex", "claude"], "default": "codex"},
+                "model": {"type": "string"},
+                "approval_policy": {"type": "string", "default": "never"},
+                "sandbox": {"type": "string", "default": "danger-full-access"},
+                "extra_instructions": {"type": "string"},
+                "agents": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "agent_id": {"type": "string"},
+                            "role": {"type": "string"},
+                            "task": {"type": "string"},
+                            "responsibility": {"type": "string"},
+                            "agent": {"type": "string", "enum": ["codex", "claude"]},
+                            "model": {"type": "string"},
+                            "cwd": {"type": "string"},
+                            "approval_policy": {"type": "string"},
+                            "sandbox": {"type": "string"},
+                            "extra_instructions": {"type": "string"},
+                        },
+                    },
+                },
+            },
+            "required": ["task"],
+        },
+    },
     "spawn_agent_pane": {
         "fn": spawn_agent_pane,
         "description": "Open a real Warp split pane running an independent Codex or Claude subagent.",
@@ -334,11 +555,26 @@ TOOLS = {
     },
     "read_agent_report": {
         "fn": read_agent_report,
-        "description": "Read the final report file for a Warp pane agent.",
+        "description": "Read the checkpoint or final report file for a Warp pane agent.",
         "inputSchema": {
             "type": "object",
             "properties": {"agent_id": {"type": "string"}},
             "required": ["agent_id"],
+        },
+    },
+    "wait_for_agent_reports": {
+        "fn": wait_for_agent_reports,
+        "description": "Poll one or more Warp pane agent report files until they contain checkpoint/final content or a timeout is reached.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_ids": {"type": "array", "items": {"type": "string"}},
+                "timeout_seconds": {"type": "number", "default": 30},
+                "poll_interval_ms": {"type": "integer", "default": 1000},
+                "min_bytes": {"type": "integer", "default": DEFAULT_REPORT_MIN_BYTES},
+                "max_chars": {"type": "integer", "default": 12000},
+            },
+            "required": ["agent_ids"],
         },
     },
     "send_agent_followup": {
@@ -348,6 +584,27 @@ TOOLS = {
             "type": "object",
             "properties": {"agent_id": {"type": "string"}, "message": {"type": "string"}},
             "required": ["agent_id", "message"],
+        },
+    },
+    "send_agent_followups": {
+        "fn": send_agent_followups,
+        "description": "Send follow-up instructions to multiple Warp pane agents and notify each pane.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "followups": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "agent_id": {"type": "string"},
+                            "message": {"type": "string"},
+                        },
+                        "required": ["agent_id", "message"],
+                    },
+                }
+            },
+            "required": ["followups"],
         },
     },
     "send_lead_message": {
@@ -416,7 +673,7 @@ def handle(message):
                 {
                     "protocolVersion": protocol_version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.2"},
+                    "serverInfo": {"name": "warp-agent-panes", "version": "0.2.3"},
                 },
             )
         elif method == "tools/list":

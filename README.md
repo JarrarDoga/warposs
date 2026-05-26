@@ -4,11 +4,11 @@ WarpOss is a local fork of the open-source Warp client with an experimental pane
 
 The goal is simple: when a lead Codex or Claude session delegates work to subagents, those subagents should open in real Warp split panes instead of disappearing into background-only tasks. The lead session can spawn agents, send follow-up instructions, read their reports, and keep the work visible while it runs.
 
-Current version: `0.2.2`
+Current version: `0.2.3`
 
 ## What This Adds
 
-- A `warp-agent-panes` MCP server for spawning Codex or Claude subagents through a Unix domain socket.
+- A `warp-agent-panes` MCP server for spawning and coordinating Codex or Claude subagents through a Unix domain socket.
 - Real Warp split panes for subagent sessions.
 - A pane layout that opens the first subagent to the side of the lead session, then stacks additional subagents vertically.
 - File-backed agent coordination through per-agent inboxes and reports.
@@ -47,22 +47,14 @@ Add the MCP server to your Codex config:
 command = "/absolute/path/to/warposs/scripts/warp-agent-panes-mcp.py"
 ```
 
-Then start Codex inside the WarpOss build and ask it to spawn subagents in separate panes.
+Then start Codex inside the WarpOss build and ask it to use subagents when useful. The pane, checkpoint, polling, and follow-up mechanics are handled by the MCP helper and standing Codex instructions.
 
 Example prompt:
 
 ```text
 We are working in /path/to/project.
 
-Act as team lead. Spawn two independent subagents in separate Warp panes and coordinate with them through follow-ups.
-
-Subagent 1: Researcher
-Task: inspect the repo and produce exactly 5 top-priority product/features this project needs next. Include evidence from the repo and rank by impact.
-
-Subagent 2: Reviewer
-Task: audit the repo and produce exactly 10 important fixes. Order by severity then impact. For each fix include severity, issue, evidence, recommendation, validation steps, and user-facing consequence.
-
-Wait for both reports, send follow-up questions if needed, then give me one consolidated prioritized summary.
+Analyze this repo and produce a prioritized implementation plan. Use subagents if useful.
 ```
 
 ## Socket API
@@ -88,7 +80,12 @@ Implemented methods:
 - `pane.send_keys`: send text to a pane.
 - `pane.close`: close a pane.
 
-The MCP helper also exposes `send_lead_message`, which lets a subagent send a question, permission request, or status update directly back into the lead pane instead of writing request files.
+The MCP helper exposes higher-level workflow tools on top of the socket:
+
+- `spawn_agent_team`: start a lead-managed multi-agent workflow from a plain task.
+- `wait_for_agent_reports`: poll agent report files until checkpoint or final content is available.
+- `send_agent_followups`: route lead answers to multiple agents and notify their panes.
+- `send_lead_message`: let a subagent send a question, permission request, or status update directly back into the lead pane.
 
 `spawn_agent_pane` identifies the active lead pane before launching subagents when `WARPOSS_PANE_ID` is not already available in the lead process environment. Subagents are instructed to write every mid-task checkpoint to their report file before pausing, so the lead can poll reports without scraping pane output.
 
@@ -110,6 +107,7 @@ Important subdirectories:
 
 This repo uses semver tags.
 
+- `v0.2.3`: bakes the multi-agent coordination loop into MCP tools and standing instructions so prompts can stay task-focused.
 - `v0.2.2`: fixes pane-agent coordination by identifying the active lead pane and requiring checkpoint reports to be written to report files.
 - `v0.2.1`: adds direct subagent-to-lead messaging over the socket-backed MCP helper.
 - `v0.2.0`: replaces file-based pane spawning with a Unix domain socket transport.
